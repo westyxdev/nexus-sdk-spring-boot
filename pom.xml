@@ -1,0 +1,428 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
+    <modelVersion>4.0.0</modelVersion>
+
+    <groupId>dev.westyx.nexus</groupId>
+    <artifactId>nexus-spring-boot-starter</artifactId>
+    <!-- Version is injected by CI from the Git tag (mvn versions:set). 0.0.0-LOCAL is a fallback only. -->
+    <version>0.0.0-LOCAL</version>
+    <packaging>jar</packaging>
+
+    <name>Westyx Nexus Spring Boot Starter</name>
+    <description>Official Spring Boot starter for the Westyx Nexus secrets, configs, and feature flags platform.</description>
+    <url>https://github.com/westyxdev/nexus-sdk-spring-boot</url>
+
+    <licenses>
+        <license>
+            <name>MIT License</name>
+            <url>https://opensource.org/licenses/MIT</url>
+        </license>
+    </licenses>
+
+    <developers>
+        <developer>
+            <name>Westyx</name>
+            <organization>Westyx</organization>
+            <organizationUrl>https://westyx.dev</organizationUrl>
+        </developer>
+    </developers>
+
+    <scm>
+        <connection>scm:git:https://github.com/westyxdev/nexus-sdk-spring-boot.git</connection>
+        <developerConnection>scm:git:https://github.com/westyxdev/nexus-sdk-spring-boot.git</developerConnection>
+        <url>https://github.com/westyxdev/nexus-sdk-spring-boot</url>
+        <tag>HEAD</tag>
+    </scm>
+
+    <properties>
+        <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+        <!--
+            Java 17 is the baseline on purpose: Spring Boot 4.1 itself requires
+            only 17 (it supports 17 through 26), Java 17 is still maintained by
+            every JDK vendor, and nothing in this SDK needs a 21+ API. A library
+            targets the oldest runtime its framework still supports, not the
+            newest one available.
+        -->
+        <maven.compiler.source>17</maven.compiler.source>
+        <maven.compiler.target>17</maven.compiler.target>
+
+        <!--
+            Built against the OLDEST Spring Boot line still in open-source
+            support, so the starter runs on 4.0 and 4.1 alike. CI overrides this
+            property to build and test the whole supported range - see
+            .github/workflows/ci.yml. Do not raise it to the newest release
+            "because it is newer": that would drop 4.0 consumers for no gain.
+        -->
+        <spring.boot.version>4.0.10</spring.boot.version>
+
+        <!--
+            BOTH Jackson majors are compile-time optional dependencies, because
+            the SDK ships an adapter for each and picks one at runtime
+            (dev.westyx.nexus.json.NexusJson). Spring Boot 3 applications have
+            Jackson 2, Spring Boot 4 applications have Jackson 3, and neither is
+            forced on anybody by this artifact.
+
+            Pinned explicitly rather than inherited from the Spring Boot BOM:
+            the 3.5 BOM knows nothing about Jackson 3, and the build has to work
+            under every Spring Boot version in the CI matrix.
+
+            Runtime floor for the Jackson 2 adapter is 2.15 (JsonNode.properties);
+            Spring Boot 3.5 ships 2.19, comfortably above it.
+        -->
+        <jackson3.version>3.1.8</jackson3.version>
+        <jackson2.version>2.21.8</jackson2.version>
+
+        <slf4j.version>2.0.18</slf4j.version>
+        <junit.version>5.14.1</junit.version>
+        <awaitility.version>4.2.2</awaitility.version>
+        <jacoco.version>0.8.13</jacoco.version>
+        <aws.sdk.version>2.49.4</aws.sdk.version>
+    </properties>
+
+    <dependencyManagement>
+        <dependencies>
+            <dependency>
+                <groupId>org.springframework.boot</groupId>
+                <artifactId>spring-boot-dependencies</artifactId>
+                <version>${spring.boot.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
+        </dependencies>
+    </dependencyManagement>
+
+    <dependencies>
+        <!-- Spring Boot auto-configuration (no full starter - keep the dependency surface minimal). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-autoconfigure</artifactId>
+        </dependency>
+
+        <!--
+            JSON - both majors, both <optional>. The SDK compiles an adapter
+            against each and selects one from the classpath at runtime, so a
+            consumer needs exactly the Jackson their framework already brought:
+            Jackson 3 with Spring Boot 4 (spring-boot-starter-json), Jackson 2
+            with Spring Boot 3. Marking them optional is what keeps this
+            artifact from dragging a second JSON library into either.
+        -->
+        <dependency>
+            <groupId>tools.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson3.version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-databind</artifactId>
+            <version>${jackson2.version}</version>
+            <optional>true</optional>
+        </dependency>
+
+        <!--
+            Actuator - <optional> and touched by exactly one bean: the
+            SanitizingFunction that masks nexus.api-key on /actuator/configprops
+            and /actuator/env even when show-values is turned on. An application
+            without the actuator never sees it, and @ConditionalOnClass keeps the
+            bean out of the context there.
+        -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-actuator</artifactId>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- Logging API only - no binding included. -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+        </dependency>
+
+        <!--
+            AWS SDK for Java v2 - required ONLY by the "aws_iam" WIF provider,
+            which SigV4-signs an STS GetCallerIdentity request. Declared
+            <optional>true</optional> so it is NOT transitively pulled into
+            consumer applications: an app that does not use the aws_iam provider
+            never ships the AWS SDK. Apps that DO select provider=aws_iam must
+            add these two artifacts explicitly; the SDK throws an actionable
+            runtime error naming the coordinates when the classes are absent.
+            "auth" carries Aws4Signer + the default credential chain; "regions"
+            carries the default region chain + EC2 IMDS region fallback.
+        -->
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>auth</artifactId>
+            <version>${aws.sdk.version}</version>
+            <optional>true</optional>
+        </dependency>
+        <dependency>
+            <groupId>software.amazon.awssdk</groupId>
+            <artifactId>regions</artifactId>
+            <version>${aws.sdk.version}</version>
+            <optional>true</optional>
+        </dependency>
+
+        <!-- Test scope -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.awaitility</groupId>
+            <artifactId>awaitility</artifactId>
+            <version>${awaitility.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.datatype</groupId>
+            <artifactId>jackson-datatype-jsr310</artifactId>
+            <version>${jackson2.version}</version>
+            <scope>test</scope>
+        </dependency>
+    </dependencies>
+
+    <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>true</filtering>
+                <includes>
+                    <include>dev/westyx/nexus/sdk.properties</include>
+                </includes>
+            </resource>
+            <resource>
+                <directory>src/main/resources</directory>
+                <filtering>false</filtering>
+                <excludes>
+                    <exclude>dev/westyx/nexus/sdk.properties</exclude>
+                </excludes>
+            </resource>
+        </resources>
+        <plugins>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>3.13.0</version>
+                <configuration>
+                    <release>17</release>
+                    <!-- Named explicitly: from JDK 23 javac runs no processor found only on the classpath. -->
+                    <annotationProcessorPaths>
+                        <path>
+                            <groupId>org.springframework.boot</groupId>
+                            <artifactId>spring-boot-configuration-processor</artifactId>
+                            <version>${spring.boot.version}</version>
+                        </path>
+                    </annotationProcessorPaths>
+                </configuration>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.4</version>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-source-plugin</artifactId>
+                <version>3.3.1</version>
+                <executions>
+                    <execution>
+                        <id>attach-sources</id>
+                        <goals><goal>jar-no-fork</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-javadoc-plugin</artifactId>
+                <version>3.6.3</version>
+                <configuration>
+                    <doclint>none</doclint>
+                    <quiet>true</quiet>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>attach-javadocs</id>
+                        <goals><goal>jar</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!--
+                SpotBugs + find-sec-bugs. Until now this SDK had NO static
+                analysis of any kind in the build - the same gap the Python SDK
+                turned out to have. Bound to `verify`, with find-sec-bugs adding
+                the security detectors (the JVM counterpart of bandit).
+                Threshold Low / effort Max: a library is small enough that the
+                noise is manageable and the findings are worth reading.
+            -->
+            <plugin>
+                <groupId>com.github.spotbugs</groupId>
+                <artifactId>spotbugs-maven-plugin</artifactId>
+                <version>4.10.3.0</version>
+                <configuration>
+                    <effort>Max</effort>
+                    <threshold>Low</threshold>
+                    <includeTests>false</includeTests>
+                    <excludeFilterFile>spotbugs-exclude.xml</excludeFilterFile>
+                    <plugins>
+                        <plugin>
+                            <groupId>com.h3xstream.findsecbugs</groupId>
+                            <artifactId>findsecbugs-plugin</artifactId>
+                            <version>1.14.0</version>
+                        </plugin>
+                    </plugins>
+                </configuration>
+                <executions>
+                    <execution>
+                        <id>spotbugs-check</id>
+                        <phase>verify</phase>
+                        <goals><goal>check</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <plugin>
+                <groupId>org.jacoco</groupId>
+                <artifactId>jacoco-maven-plugin</artifactId>
+                <version>${jacoco.version}</version>
+                <executions>
+                    <execution>
+                        <id>jacoco-prepare</id>
+                        <goals><goal>prepare-agent</goal></goals>
+                    </execution>
+                    <execution>
+                        <id>jacoco-report</id>
+                        <phase>verify</phase>
+                        <goals><goal>report</goal></goals>
+                    </execution>
+                </executions>
+            </plugin>
+
+            <!-- Declared (no execution) to pin the version and make the `sonar`
+                 goal prefix resolve. Analysis runs only from the main-only CI
+                 job, which points it at both modules' sources and reports so the
+                 whole SDK is one Sonar project. -->
+            <plugin>
+                <groupId>org.sonarsource.scanner.maven</groupId>
+                <artifactId>sonar-maven-plugin</artifactId>
+                <version>5.7.0.6970</version>
+            </plugin>
+
+            <plugin>
+                <groupId>org.codehaus.mojo</groupId>
+                <artifactId>versions-maven-plugin</artifactId>
+                <version>2.16.2</version>
+            </plugin>
+        </plugins>
+    </build>
+
+    <profiles>
+        <!--
+            The ordinary build has both Jackson majors on the test classpath,
+            which is handy for comparing the two adapters but is NOT what a
+            consumer's application looks like. These profiles strip one major
+            off the test classpath so SingleJacksonClasspathTest can prove the
+            real thing: the SDK works with only Jackson 2 (a Spring Boot 3
+            application) and with only Jackson 3 (a Spring Boot 4 one).
+
+            CI runs both - see .github/workflows/ci.yml. Without them the "one artifact
+            serves both" claim would be untested.
+        -->
+        <profile>
+            <id>jackson2-only</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <classpathDependencyExcludes>
+                                <classpathDependencyExclude>tools.jackson.core:jackson-databind</classpathDependencyExclude>
+                                <classpathDependencyExclude>tools.jackson.core:jackson-core</classpathDependencyExclude>
+                            </classpathDependencyExcludes>
+                            <!--
+                                Only the single-major test runs here. Everything
+                                else needs both majors present by design (the
+                                adapter-parity comparison, the Jackson 3 bridge
+                                assertion) and cannot even be loaded without
+                                them - that is the point of the exclusion.
+                            -->
+                            <includes>
+                                <include>**/SingleJacksonClasspathTest.java</include>
+                            </includes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>jackson3-only</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-surefire-plugin</artifactId>
+                        <configuration>
+                            <classpathDependencyExcludes>
+                                <classpathDependencyExclude>com.fasterxml.jackson.core:jackson-databind</classpathDependencyExclude>
+                                <classpathDependencyExclude>com.fasterxml.jackson.datatype:jackson-datatype-jsr310</classpathDependencyExclude>
+                            </classpathDependencyExcludes>
+                            <includes>
+                                <include>**/SingleJacksonClasspathTest.java</include>
+                            </includes>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+        <profile>
+            <id>release</id>
+            <build>
+                <plugins>
+                    <plugin>
+                        <groupId>org.apache.maven.plugins</groupId>
+                        <artifactId>maven-gpg-plugin</artifactId>
+                        <version>3.2.7</version>
+                        <configuration>
+                            <gpgArguments>
+                                <arg>--pinentry-mode</arg>
+                                <arg>loopback</arg>
+                            </gpgArguments>
+                        </configuration>
+                        <executions>
+                            <execution>
+                                <id>sign-artifacts</id>
+                                <phase>verify</phase>
+                                <goals>
+                                    <goal>sign</goal>
+                                </goals>
+                            </execution>
+                        </executions>
+                    </plugin>
+                    <plugin>
+                        <groupId>org.sonatype.central</groupId>
+                        <artifactId>central-publishing-maven-plugin</artifactId>
+                        <version>0.12.0</version>
+                        <extensions>true</extensions>
+                        <configuration>
+                            <publishingServerId>central</publishingServerId>
+                            <autoPublish>true</autoPublish>
+                            <waitUntil>validated</waitUntil>
+                        </configuration>
+                    </plugin>
+                </plugins>
+            </build>
+        </profile>
+    </profiles>
+</project>

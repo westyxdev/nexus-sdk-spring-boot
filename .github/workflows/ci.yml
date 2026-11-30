@@ -1,0 +1,275 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*.*.*'
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+env:
+  MAVEN_OPTS: "-Dhttps.protocols=TLSv1.2 -Dorg.slf4j.simpleLogger.showDateTime=true -Dorg.slf4j.simpleLogger.dateTimeFormat=HH:mm:ss.SSS"
+  MAVEN_CLI_OPTS: "--batch-mode --errors --fail-at-end --show-version -DinstallAtEnd=true -DdeployAtEnd=true -Daether.syncContext.named.factory=file-lock"
+
+jobs:
+  test-maven:
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        spring_boot: ["3.5.16", "4.0.10", "4.1.3"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test against Spring Boot ${{ matrix.spring_boot }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            docker.io/library/maven:3.9.16-eclipse-temurin-17 \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' -Dspring.boot.version='"${{ matrix.spring_boot }}"' test
+            '
+
+  test-jdk-forward:
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: ["21", "25"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test on JDK ${{ matrix.jdk }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            docker.io/library/maven:3.9.16-eclipse-temurin-${{ matrix.jdk }} \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' test
+            '
+
+  test-single-jackson:
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: ["jackson2-only", "jackson3-only"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test with ${{ matrix.profile }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            docker.io/library/maven:3.9.16-eclipse-temurin-17 \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' -P'"${{ matrix.profile }}"' test
+            '
+
+  lint-spotbugs:
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Run SpotBugs and find-sec-bugs
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            docker.io/library/maven:3.9.16-eclipse-temurin-17 \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' verify
+            '
+
+  test-openfeature:
+    runs-on: [self-hosted, build]
+    strategy:
+      fail-fast: false
+      matrix:
+        jdk: ["17", "21", "25"]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Test OpenFeature module on JDK ${{ matrix.jdk }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            docker.io/library/maven:3.9.16-eclipse-temurin-${{ matrix.jdk }} \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' install -DskipTests
+              mvn '"$MAVEN_CLI_OPTS"' -f openfeature/pom.xml verify
+            '
+
+  sonarqube:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [test-maven, test-jdk-forward, test-single-jackson, lint-spotbugs, test-openfeature]
+    runs-on: [self-hosted, build]
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Run SonarQube analysis
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        run: |
+          docker run --rm \
+            -v "$PWD:/src:ro" \
+            -v nexus-maven-cache:/root/.m2/repository \
+            -e MAVEN_OPTS="$MAVEN_OPTS" \
+            -e SONAR_HOST_URL \
+            -e SONAR_TOKEN \
+            -e SONAR_USER_HOME=/tmp/.sonar \
+            docker.io/library/maven:3.9.16-eclipse-temurin-17 \
+            sh -eu -c '
+              cp -a /src /tmp/work
+              cd /tmp/work
+              mvn '"$MAVEN_CLI_OPTS"' verify
+              mvn '"$MAVEN_CLI_OPTS"' install -DskipTests
+              mvn '"$MAVEN_CLI_OPTS"' -f openfeature/pom.xml verify
+              mvn '"$MAVEN_CLI_OPTS"' sonar:sonar \
+                -Dsonar.projectKey=westyx-nexus-sdk-spring-boot \
+                -Dsonar.projectName="Westyx Nexus SDK - Spring Boot" \
+                -Dsonar.host.url="${SONAR_HOST_URL}" \
+                -Dsonar.token="${SONAR_TOKEN}" \
+                -Dsonar.qualitygate.wait=true \
+                -Dsonar.sources=src/main/java,openfeature/src/main/java \
+                -Dsonar.tests=src/test/java,openfeature/src/test/java \
+                -Dsonar.java.binaries=target/classes,openfeature/target/classes \
+                -Dsonar.java.test.binaries=target/test-classes,openfeature/target/test-classes \
+                -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml,openfeature/target/site/jacoco/jacoco.xml \
+                -Dsonar.cpd.exclusions=**/*Test.java
+            '
+
+  check-tag-ancestry:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-maven, test-jdk-forward, test-single-jackson, lint-spotbugs, test-openfeature]
+    runs-on: [self-hosted, build]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Verify tag is on main
+        run: |
+          git fetch origin main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "ERROR: Tag $GITHUB_REF_NAME is not on origin/main. Refusing to publish."
+            exit 1
+          fi
+
+  publish-maven-central:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [check-tag-ancestry]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+      - name: Import GPG key
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$GPG_PRIVATE_KEY" | gpg --batch --import
+      - name: Publish starter and OpenFeature provider to Maven Central
+        env:
+          MAVEN_CENTRAL_USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          MAVEN_CENTRAL_PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          echo "Publishing dev.westyx.nexus v${VERSION} to Maven Central"
+
+          umask 077
+          trap 'rm -f ci_settings.xml' EXIT
+          cat > ci_settings.xml <<EOF
+          <settings xmlns="http://maven.apache.org/SETTINGS/1.0.0"
+                    xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+                    xsi:schemaLocation="http://maven.apache.org/SETTINGS/1.0.0 https://maven.apache.org/xsd/settings-1.0.0.xsd">
+            <servers>
+              <server>
+                <id>central</id>
+                <username>${MAVEN_CENTRAL_USERNAME}</username>
+                <password>${MAVEN_CENTRAL_PASSWORD}</password>
+              </server>
+            </servers>
+          </settings>
+          EOF
+          chmod 600 ci_settings.xml
+
+          # 1. Publish nexus-spring-boot-starter
+          mvn --batch-mode --errors versions:set -DnewVersion="${VERSION}" -DgenerateBackupPoms=false
+          mvn --batch-mode --errors -s ci_settings.xml -Prelease -Dgpg.passphrase="" deploy -DskipTests
+
+          # 2. Install starter locally so openfeature resolves it as provided dep, then publish openfeature
+          mvn --batch-mode --errors install -DskipTests
+          mvn --batch-mode --errors -f openfeature/pom.xml versions:set -DnewVersion="${VERSION}" -DgenerateBackupPoms=false
+          mvn --batch-mode --errors -f openfeature/pom.xml -s ci_settings.xml -Prelease -Dgpg.passphrase="" deploy -DskipTests
+
+  github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-maven-central]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --title "$GITHUB_REF_NAME" \
+            --generate-notes
+
+  notify-nexus-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [publish-maven-central]
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - name: Report release to Nexus catalogs
+        env:
+          NEXUS_DEV_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_DEV_SDK_RELEASE_TOKEN }}
+          NEXUS_PROD_SDK_RELEASE_TOKEN: ${{ secrets.NEXUS_PROD_SDK_RELEASE_TOKEN }}
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          RELEASE_URL="https://docs.westyx.dev/sdks/spring-boot/version-history"
+          PAYLOAD=$(printf '{"version":"%s","release_url":"%s"}' "$VERSION" "$RELEASE_URL")
+          notify() {
+            ENV_NAME="$1"
+            BASE_URL="$2"
+            TOKEN="$3"
+            if [ -z "$TOKEN" ]; then
+              echo "Skipping ${ENV_NAME}: token not configured"
+              return 0
+            fi
+            echo "Reporting spring-boot ${VERSION} to ${ENV_NAME} (${BASE_URL})..."
+            curl -fsS --max-time 15 -X POST "${BASE_URL}/v1/internal/sdk-versions/spring-boot" \
+              -H "Authorization: Bearer ${TOKEN}" \
+              -H "Content-Type: application/json" \
+              -d "$PAYLOAD"
+            echo ""
+          }
+          notify "dev"  "https://api.westyx.cloud" "${NEXUS_DEV_SDK_RELEASE_TOKEN:-}" || true
+          notify "prod" "https://api.westyx.dev"   "${NEXUS_PROD_SDK_RELEASE_TOKEN:-}" || true

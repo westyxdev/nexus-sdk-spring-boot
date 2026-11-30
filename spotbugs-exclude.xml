@@ -1,0 +1,141 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    SpotBugs / find-sec-bugs exclusions.
+
+    Every entry here was reviewed individually and is either a false positive or
+    a deliberate design choice. Nothing is excluded because it was inconvenient
+    to fix; the fixable findings from the first run were fixed instead.
+
+    Reviewed 2026-07-28 during the v0.11.0 round.
+-->
+<FindBugsFilter>
+
+    <!--
+        Textbook double-checked locking: the unlocked read of the volatile
+        `session` field is re-checked inside the lock before anything is done
+        with it. SpotBugs flags the check-then-act shape without seeing the
+        second check.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.NexusClient"/>
+        <Field name="session"/>
+        <Bug pattern="AT_UNSAFE_RESOURCE_ACCESS_IN_THREAD"/>
+    </Match>
+
+    <!--
+        String.equalsIgnoreCase is locale-independent in Java, so the Turkish-I
+        class of bug does not apply. For the one security-relevant caller,
+        isLoopbackHost, the comparison also fails CLOSED: a Unicode lookalike
+        does not match "localhost", so the host is treated as non-loopback and
+        https becomes mandatory - the safe direction.
+    -->
+    <Match>
+        <Or>
+            <Class name="dev.westyx.nexus.NexusClient"/>
+            <Class name="dev.westyx.nexus.json.JsonValue"/>
+        </Or>
+        <Bug pattern="IMPROPER_UNICODE"/>
+    </Match>
+
+    <!--
+        Both of these lower-case with Locale.ROOT, which is the mitigation this
+        detector exists to ask for - the Turkish-I mapping is exactly what a
+        root-locale conversion avoids. Both also fail CLOSED: an unrecognised
+        provider name yields an empty Optional and is rejected at the boundary,
+        and a host that does not fold to the stored spelling simply matches no
+        credential entry.
+    -->
+    <Match>
+        <Or>
+            <Class name="dev.westyx.nexus.WIFProvider"/>
+            <Class name="dev.westyx.nexus.WIFDeveloperSource"/>
+        </Or>
+        <Bug pattern="IMPROPER_UNICODE"/>
+    </Match>
+
+    <!--
+        Not an authentication comparison: this is the cache-invalidation check
+        that decides whether a materialised file-secret needs rewriting. There is
+        no secret to recover by timing it, and the value being compared is a hash
+        of data the caller already has.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.FileSecrets"/>
+        <Method name="write"/>
+        <Bug pattern="UNSAFE_HASH_EQUALS"/>
+    </Match>
+
+    <!--
+        /var/run/secrets/kubernetes.io/serviceaccount/token is not a
+        configuration choice - it is the fixed location where the kubelet
+        projects a service-account token. A configurable path here would be a
+        way to point the SDK at an attacker-supplied token file, not a feature.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.WIFTokenSources"/>
+        <Bug pattern="DMI_HARDCODED_ABSOLUTE_FILENAME"/>
+    </Match>
+
+    <!--
+        JsonValue is immutable: its maps and lists are unmodifiable copies made
+        at construction, and the "exposed" static instances are shared singletons
+        with no state. NexusConfig.jsonCodec returns a deliberately shared
+        collaborator, not internal state.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.json.JsonValue"/>
+        <Or>
+            <Bug pattern="EI_EXPOSE_REP"/>
+            <Bug pattern="MS_EXPOSE_REP"/>
+        </Or>
+    </Match>
+    <Match>
+        <Class name="dev.westyx.nexus.NexusConfig"/>
+        <Method name="jsonCodec"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="dev.westyx.nexus.NexusConfig$Builder"/>
+        <Method name="jsonCodec"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+        Same reasoning as NexusConfig.jsonCodec: the codec is a shared
+        collaborator handed to a credential source so it serialises with the
+        client's own JSON layer. Copying it is not a meaningful operation, and
+        handing over a different one would defeat the purpose of the seam.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.ExchangeContext"/>
+        <Method name="json"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+    <Match>
+        <Class name="dev.westyx.nexus.ExchangeContext$Builder"/>
+        <Method name="json"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+        Spring's configuration-properties binder writes into the nested Wif
+        object through this getter. Returning a copy would silently discard every
+        nexus.wif.* property.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.spring.NexusProperties"/>
+        <Method name="getWif"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+
+    <!--
+        The adapter sanitises the message at this boundary (see
+        Slf4jNexusLogger.singleLine) before handing it to SLF4J. find-sec-bugs
+        cannot see through the helper and flags any non-constant message.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.spring.Slf4jNexusLogger"/>
+        <Bug pattern="CRLF_INJECTION_LOGS"/>
+    </Match>
+
+</FindBugsFilter>

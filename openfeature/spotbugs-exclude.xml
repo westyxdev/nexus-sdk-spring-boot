@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+    SpotBugs / find-sec-bugs exclusions for the OpenFeature provider module.
+    Every entry is reviewed individually and is a deliberate design choice.
+-->
+<FindBugsFilter>
+
+    <!--
+        NexusClient and NexusProviderOptions are shared collaborators passed
+        into the provider constructor by design (matching NexusConfig.jsonCodec
+        in the starter's spotbugs-exclude.xml).
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.openfeature.NexusProvider"/>
+        <Bug pattern="EI_EXPOSE_REP2"/>
+    </Match>
+
+    <!--
+        TargetingMemo.fetchOnce and join deliberately rethrow the caller's
+        unwrapped RuntimeException (e.g. NexusException subclasses) so
+        coalesced waiters observe the exact same failure as the winner.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.openfeature.TargetingMemo"/>
+        <Bug pattern="THROWS_METHOD_THROWS_RUNTIMEEXCEPTION"/>
+    </Match>
+
+</FindBugsFilter>
