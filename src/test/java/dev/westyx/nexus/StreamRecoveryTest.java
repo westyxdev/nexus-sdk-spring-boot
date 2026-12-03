@@ -18,7 +18,7 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** How the stream recovers: refusals, the failure count, the backoff and the idle deadline. */
 class StreamRecoveryTest {
 
-    static final class Recorder implements NexusStreamObserver {
+    static class Recorder implements NexusStreamObserver {
         final List<String> fallbacks = new CopyOnWriteArrayList<>();
         final List<Integer> attempts = new CopyOnWriteArrayList<>();
         final List<Throwable> disconnects = new CopyOnWriteArrayList<>();
@@ -166,6 +166,44 @@ class StreamRecoveryTest {
                 c.disconnectStream();
                 await(() -> Thread.getAllStackTraces().keySet().stream()
                         .noneMatch(t -> t.getName().equals("nexus-sse") && t.isAlive()), Duration.ofSeconds(3));
+            }
+        }
+    }
+
+    @Test
+    void externalInterruptClearsStreamConnected() throws Exception {
+        java.util.concurrent.CountDownLatch connected = new java.util.concurrent.CountDownLatch(1);
+        java.util.concurrent.CountDownLatch interrupted = new java.util.concurrent.CountDownLatch(1);
+        Recorder rec = new Recorder() {
+            @Override
+            public void onConnected() {
+                super.onConnected();
+                if (connections.get() == 1) {
+                    connected.countDown();
+                    try {
+                        interrupted.await(5, java.util.concurrent.TimeUnit.SECONDS);
+                    } catch (InterruptedException ex) {
+                        Thread.currentThread().interrupt();
+                    }
+                }
+            }
+        };
+        try (ScriptedServer srv = new ScriptedServer()) {
+            srv.reply("/v1/stream", Reply.stream(List.of(": hi", ""), Duration.ofSeconds(30), null));
+            try (NexusClient c = client(srv, rec, null)) {
+                c.connectStream();
+                assertTrue(connected.await(5, java.util.concurrent.TimeUnit.SECONDS));
+                assertTrue(c.isStreamConnected());
+                Thread sseThread = c.streamThreadForTest();
+                org.junit.jupiter.api.Assertions.assertNotNull(sseThread);
+                sseThread.interrupt();
+                interrupted.countDown();
+                await(() -> !sseThread.isAlive(), Duration.ofSeconds(3));
+                assertFalse(c.isStreamConnected());
+                assertEquals(1, rec.disconnects.size());
+
+                c.connectStream();
+                await(() -> rec.connections.get() >= 2 && c.isStreamConnected(), Duration.ofSeconds(5));
             }
         }
     }

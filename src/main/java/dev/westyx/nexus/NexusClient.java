@@ -1025,6 +1025,23 @@ public final class NexusClient implements AutoCloseable {
         if (wasActive) dispatchObserver(() -> observer.onDisconnected(null));
     }
 
+    Thread streamThreadForTest() {
+        synchronized (streamLock) {
+            return streamThread;
+        }
+    }
+
+    private void clearStreamOnExit() {
+        boolean wasActive;
+        synchronized (streamLock) {
+            if (streamThread != Thread.currentThread()) return;
+            wasActive = streamActive;
+            streamActive = false;
+            streamThread = null;
+        }
+        if (wasActive) dispatchObserver(() -> observer.onDisconnected(null));
+    }
+
     private void runStream() {
         while (!streamShutdown && !Thread.currentThread().isInterrupted()) {
             if (!runStreamIteration()) {
@@ -1038,6 +1055,7 @@ public final class NexusClient implements AutoCloseable {
             connectAndReadStream();
             return false; // clean shutdown
         } catch (InterruptedException ex) {
+            clearStreamOnExit();
             Thread.currentThread().interrupt();
             return false;
         } catch (StreamQuarantinedException ex) {
@@ -1064,10 +1082,21 @@ public final class NexusClient implements AutoCloseable {
             logger.warn("nexus: SSE refused with terminal HTTP " + ex.status() + " - stopping stream reconnects");
             return false;
         } catch (Exception ex) {
-            if (streamShutdown) return false;
+            if (streamShutdown || Thread.currentThread().isInterrupted() || hasInterruptedCause(ex)) {
+                clearStreamOnExit();
+                if (!streamShutdown) Thread.currentThread().interrupt();
+                return false;
+            }
             awaitTransportReconnect(ex);
             return true;
         }
+    }
+
+    private static boolean hasInterruptedCause(Throwable ex) {
+        for (Throwable c = ex; c != null; c = c.getCause()) {
+            if (c instanceof InterruptedException) return true;
+        }
+        return false;
     }
 
     /** Moves to the cooldown schedule; the attempt after it starts the count and the backoff afresh. */
@@ -1279,8 +1308,12 @@ public final class NexusClient implements AutoCloseable {
     private void readLines(Reader reader, IdleWatchdog watchdog, long connectedAtNanos)
             throws IOException, InterruptedException {
         String currentEvent = "";
-        String line;
-        while ((line = readBoundedLine(reader, MAX_SSE_LINE_LENGTH)) != null) {
+        while (true) {
+            if (Thread.currentThread().isInterrupted()) {
+                throw new InterruptedException();
+            }
+            String line = readBoundedLine(reader, MAX_SSE_LINE_LENGTH);
+            if (line == null) break;
             watchdog.touch();
             resetStreamStabilityIfHealthy(connectedAtNanos);
             if (Thread.currentThread().isInterrupted()) {
