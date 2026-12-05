@@ -117,7 +117,9 @@ public final class WIFConfig {
     }
 
     /**
-     * The Azure IMDS managed identity.
+     * Azure Workload Identity - either AKS Workload Identity (exchanging
+     * {@code $AZURE_FEDERATED_TOKEN_FILE} at Entra ID's v2.0 token endpoint when
+     * the file env var is set) or Azure IMDS managed identity.
      *
      * @param audience your app registration's Application ID URI
      *                 ({@code api://<client-id>}). Azure AD rejects a generic
@@ -137,10 +139,11 @@ public final class WIFConfig {
 
     /**
      * The AKS Workload Identity projected token file
-     * ({@code $AZURE_FEDERATED_TOKEN_FILE}). The same provider as
-     * {@link #azure(String)} on the wire; it differs only in which credential
-     * is expected, and no SDK-side resource string is involved - the token's
-     * audience is fixed by the federated credential on the Azure side.
+     * ({@code $AZURE_FEDERATED_TOKEN_FILE}) without an {@code api://} audience:
+     * sends the projected JWT directly (backward-compatible path for a Nexus
+     * {@code kubernetes} trust policy). For an Entra ID {@code azure} trust
+     * policy on AKS, use {@link #azure(String)} with your {@code api://<client-id>}
+     * Application ID URI instead.
      */
     public static Builder azureFederated() {
         return new Builder(WIFProvider.AZURE);

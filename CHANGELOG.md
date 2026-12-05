@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.20.0] - 2026-12-05
+
+### Added
+
+- **Azure AKS Workload Identity Entra ID `client_assertion` exchange (`provider=azure`, and `auto` when the Azure federated token file branch is selected):** when `$AZURE_FEDERATED_TOKEN_FILE` is set and `audience` starts with `api://`, the SDK exchanges the projected federated JWT at `${AZURE_AUTHORITY_HOST}/${AZURE_TENANT_ID}/oauth2/v2.0/token` for an Entra ID access token scoped to `<audience>/.default` (strictly validating `audience`, `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_AUTHORITY_HOST` with HTTPS enforcement, refusing redirects, bounding responses to 64 KiB, and redacting credentials and error bodies). When `audience` does not start with `api://`, the backward-compatible direct `$AZURE_FEDERATED_TOKEN_FILE` path is preserved; when `$AZURE_FEDERATED_TOKEN_FILE` is absent, Azure IMDS is used with the same strict `api://<client-id>` audience validation (rejecting non-ASCII characters, `?`, `#`, and slash-only IDs).
+
 ## [0.19.0] - 2026-11-27
 
 ### Added
