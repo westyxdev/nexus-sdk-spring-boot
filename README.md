@@ -17,7 +17,7 @@ start with [Installation](https://docs.westyx.dev/sdks/spring-boot/installation)
 | `dev.westyx.nexus:nexus-openfeature-spring-boot` | The OpenFeature provider (`dev.westyx.nexus.openfeature.NexusProvider`) |
 
 The two release together and share one version number. Java 17 or newer; Spring Boot 3.5, 4.0 and
-4.1; every release is tested on JDK 17, 21 and 25. Latest release: **v0.19.2** - see the
+4.1; every release is tested on JDK 17, 21 and 25. Latest release: **v0.20.0** - see the
 [version history](https://docs.westyx.dev/sdks/spring-boot/version-history).
 
 ## Install
@@ -28,7 +28,7 @@ The artifacts are published to Maven Central:
 <dependency>
   <groupId>dev.westyx.nexus</groupId>
   <artifactId>nexus-spring-boot-starter</artifactId>
-  <version>0.19.2</version>
+  <version>0.20.0</version>
 </dependency>
 ```
 
