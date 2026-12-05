@@ -478,6 +478,21 @@ final class WIFTokenSources {
                     "invalid " + AZURE_AUTHORITY_HOST_ENV + ": it does not parse as a URI");
         }
         String redacted = redactedEndpoint(uri);
+        validateAuthorityUriParts(uri, trimmed, redacted);
+        String scheme = asciiLower(uri.getScheme());
+        boolean allowed = "https".equals(scheme)
+                || ("http".equals(scheme) && allowLoopbackHttp && NexusClient.isLoopbackHost(uri.getHost()));
+        if (!allowed) {
+            throw new NexusWIFNotConfiguredException(
+                    AZURE_AUTHORITY_HOST_ENV + " must use https (got " + redacted + ")");
+        }
+        int port = uri.getPort();
+        return port >= 0
+                ? scheme + "://" + uri.getHost() + ":" + port
+                : scheme + "://" + uri.getHost();
+    }
+
+    private static void validateAuthorityUriParts(URI uri, String trimmed, String redacted) {
         if (uri.getRawUserInfo() != null) {
             throw new NexusWIFNotConfiguredException(
                     "invalid " + AZURE_AUTHORITY_HOST_ENV + " " + redacted
@@ -502,17 +517,6 @@ final class WIFTokenSources {
             throw new NexusWIFNotConfiguredException(
                     "invalid " + AZURE_AUTHORITY_HOST_ENV + " " + redacted + ": a path is not allowed");
         }
-        String scheme = asciiLower(uri.getScheme());
-        boolean allowed = "https".equals(scheme)
-                || ("http".equals(scheme) && allowLoopbackHttp && NexusClient.isLoopbackHost(uri.getHost()));
-        if (!allowed) {
-            throw new NexusWIFNotConfiguredException(
-                    AZURE_AUTHORITY_HOST_ENV + " must use https (got " + redacted + ")");
-        }
-        int port = uri.getPort();
-        return port >= 0
-                ? scheme + "://" + uri.getHost() + ":" + port
-                : scheme + "://" + uri.getHost();
     }
 
     private static String asciiLower(String s) {
