@@ -94,7 +94,7 @@ final class WIFTokenSources {
      */
     static Resolved resolve(WIFConfig cfg, String serverId, String baseUrl,
                             NexusJsonCodec json) {
-        return resolveInternal(cfg, serverId, baseUrl, json, null, false);
+        return resolveInternal(cfg, serverId, baseUrl, json, null, false, KUBERNETES_TOKEN_PATH);
     }
 
     /**
@@ -104,12 +104,18 @@ final class WIFTokenSources {
     static Resolved resolveForTest(WIFConfig cfg, String serverId, String baseUrl,
                                    NexusJsonCodec json, HttpClient entraClient,
                                    boolean allowLoopbackHttp) {
-        return resolveInternal(cfg, serverId, baseUrl, json, entraClient, allowLoopbackHttp);
+        return resolveInternal(cfg, serverId, baseUrl, json, entraClient, allowLoopbackHttp, KUBERNETES_TOKEN_PATH);
+    }
+
+    static Resolved resolveForTest(WIFConfig cfg, String serverId, String baseUrl,
+                                   NexusJsonCodec json, HttpClient entraClient,
+                                   boolean allowLoopbackHttp, Path k8sTokenPath) {
+        return resolveInternal(cfg, serverId, baseUrl, json, entraClient, allowLoopbackHttp, k8sTokenPath);
     }
 
     private static Resolved resolveInternal(WIFConfig cfg, String serverId, String baseUrl,
                                             NexusJsonCodec json, HttpClient entraClient,
-                                            boolean allowLoopbackHttp) {
+                                            boolean allowLoopbackHttp, Path k8sTokenPath) {
         if (cfg == null || !cfg.enabled()) {
             return new Resolved(null, "", null, NOOP_CLOSE);
         }
@@ -125,7 +131,7 @@ final class WIFTokenSources {
             return exchange(requireCustomSource(cfg), "custom", context, NOOP_CLOSE);
         }
         return switch (provider) {
-            case KUBERNETES -> exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource()),
+            case KUBERNETES -> exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource(k8sTokenPath)),
                     WIFProvider.KUBERNETES, context, NOOP_CLOSE);
             case AWS -> exchange(ExchangePayloadSource.ofOidcToken(awsSource()),
                     WIFProvider.AWS, context, NOOP_CLOSE);
@@ -134,7 +140,7 @@ final class WIFTokenSources {
             case AZURE -> resolveAzure(cfg, json, context, entraClient, allowLoopbackHttp);
             case DEVELOPER -> direct(WIFDeveloperSource.explicit(baseUrl, json, WIFTokenSources::getenv),
                     context);
-            case AUTO -> autoDetect(cfg, json, audience, baseUrl, context, entraClient, allowLoopbackHttp);
+            case AUTO -> autoDetect(cfg, json, audience, baseUrl, context, entraClient, allowLoopbackHttp, k8sTokenPath);
         };
     }
 
@@ -219,11 +225,8 @@ final class WIFTokenSources {
      */
     private static Resolved autoDetect(WIFConfig cfg, NexusJsonCodec json,
                                        String audience, String baseUrl, ExchangeContext context,
-                                       HttpClient entraClient, boolean allowLoopbackHttp) {
-        if (Files.exists(KUBERNETES_TOKEN_PATH)) {
-            return exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource()),
-                    WIFProvider.KUBERNETES, context, NOOP_CLOSE);
-        }
+                                       HttpClient entraClient, boolean allowLoopbackHttp,
+                                       Path k8sTokenPath) {
         String awsPath = getenv(AWS_TOKEN_ENV);
         if (awsPath != null && !awsPath.isBlank() && Files.exists(Path.of(awsPath))) {
             return exchange(ExchangePayloadSource.ofOidcToken(awsSource()), WIFProvider.AWS, context, NOOP_CLOSE);
@@ -231,6 +234,10 @@ final class WIFTokenSources {
         String azurePath = getenv(AZURE_FEDERATED_TOKEN_ENV);
         if (azurePath != null && !azurePath.isBlank() && Files.exists(Path.of(azurePath))) {
             return resolveAzureFederated(cfg.audience(), json, context, entraClient, allowLoopbackHttp);
+        }
+        if (Files.exists(k8sTokenPath)) {
+            return exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource(k8sTokenPath)),
+                    WIFProvider.KUBERNETES, context, NOOP_CLOSE);
         }
 
         HttpClient metadataClient = metadataClient();
@@ -259,8 +266,8 @@ final class WIFTokenSources {
         }
         throw new NexusWIFNotConfiguredException(
                 "WIF auto-detect found no matching provider "
-                        + "(checked: kubernetes service-account file, AWS IRSA token file, "
-                        + "Azure federated token file, GCP metadata probe, Azure IMDS probe, "
+                        + "(checked: AWS IRSA token file, Azure federated token file, "
+                        + "kubernetes service-account file, GCP metadata probe, Azure IMDS probe, "
                         + "developer credentials). "
                         + "Set nexus.wif.provider explicitly, run `westyx dev setup` for local "
                         + "development, or register a WIFConfig bean built with WIFConfig.custom(...).");
@@ -293,8 +300,8 @@ final class WIFTokenSources {
 
     // ── OIDC token sources (raw token producers) ─────────────────────────────
 
-    private static Supplier<String> kubernetesSource() {
-        return () -> readBoundedTokenFile(KUBERNETES_TOKEN_PATH, "kubernetes service-account token");
+    private static Supplier<String> kubernetesSource(Path k8sTokenPath) {
+        return () -> readBoundedTokenFile(k8sTokenPath, "kubernetes service-account token");
     }
 
     private static Supplier<String> awsSource() {

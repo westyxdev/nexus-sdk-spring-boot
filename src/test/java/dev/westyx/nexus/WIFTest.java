@@ -22,6 +22,7 @@ import java.nio.file.Path;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 
@@ -208,6 +209,86 @@ class WIFTest {
         }, "AWS_WEB_IDENTITY_TOKEN_FILE", "/nonexistent/irsa/token/path");
     }
 
+    @Test
+    void autoDetectPrefersAwsAndAzureFederatedFilesOverKubernetes() throws Exception {
+        Path dir = Files.createTempDirectory("wif-precedence");
+        Path k8s = Files.writeString(dir.resolve("k8s-token"), "k8s-sa-jwt");
+        Path aws = Files.writeString(dir.resolve("aws-token"), "aws-irsa-jwt");
+        Path azure = Files.writeString(dir.resolve("azure-token"), "azure-aks-jwt");
+        try {
+            // (a) k8s, AWS, and Azure all exist -> AWS beats both k8s and Azure
+            withEnvMap(Map.of(
+                    "AWS_WEB_IDENTITY_TOKEN_FILE", aws.toString(),
+                    "AZURE_FEDERATED_TOKEN_FILE", azure.toString()), () -> {
+                WIFTokenSources.Resolved r = WIFTokenSources.resolveForTest(
+                        WIFConfig.auto().build(), "svc.example.dev", "https://svc.example.dev", JSON,
+                        null, false, k8s);
+                assertEquals(WIFProvider.AWS.wireValue(), r.provider());
+                assertTrue(payloadOf(r).contains("\"oidc_token\":\"aws-irsa-jwt\""));
+            });
+
+            // (b) Both k8s and Azure exist -> selects azure (direct and api:// Entra routing)
+            withEnvMap(Map.of(
+                    "AWS_WEB_IDENTITY_TOKEN_FILE", "",
+                    "AZURE_FEDERATED_TOKEN_FILE", azure.toString()), () -> {
+                WIFTokenSources.Resolved r = WIFTokenSources.resolveForTest(
+                        WIFConfig.auto().build(), "svc.example.dev", "https://svc.example.dev", JSON,
+                        null, false, k8s);
+                assertEquals(WIFProvider.AZURE.wireValue(), r.provider());
+                assertTrue(payloadOf(r).contains("\"oidc_token\":\"azure-aks-jwt\""));
+            });
+
+            withEnvMap(Map.of(
+                    "AWS_WEB_IDENTITY_TOKEN_FILE", "",
+                    "AZURE_FEDERATED_TOKEN_FILE", azure.toString(),
+                    "AZURE_CLIENT_ID", "",
+                    "AZURE_TENANT_ID", "tenant-1",
+                    "AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com"), () -> {
+                NexusWIFNotConfiguredException ex = assertThrows(NexusWIFNotConfiguredException.class,
+                        () -> WIFTokenSources.resolveForTest(
+                                WIFConfig.auto("api://app-1").build(),
+                                "svc.example.dev", "https://svc.example.dev", JSON, null, false, k8s));
+                assertTrue(ex.getMessage().contains("AZURE_CLIENT_ID"), ex.getMessage());
+            });
+
+            // Positive Entra exchange with k8s file present
+            respond("/tenant-1/oauth2/v2.0/token", 200, "{\"access_token\":\"entra-over-k8s-token\"}", null);
+            HttpClient entraHc = WIFTokenSources.entraTokenClient();
+            try {
+                withEnvMap(Map.of(
+                        "AWS_WEB_IDENTITY_TOKEN_FILE", "",
+                        "AZURE_FEDERATED_TOKEN_FILE", azure.toString(),
+                        "AZURE_CLIENT_ID", "client-1",
+                        "AZURE_TENANT_ID", "tenant-1",
+                        "AZURE_AUTHORITY_HOST", base), () -> {
+                    WIFTokenSources.Resolved r = WIFTokenSources.resolveForTest(
+                            WIFConfig.auto("api://app-1").build(),
+                            "svc.example.dev", "https://svc.example.dev", JSON, entraHc, true, k8s);
+                    assertEquals(WIFProvider.AZURE.wireValue(), r.provider());
+                    assertTrue(payloadOf(r).contains("\"oidc_token\":\"entra-over-k8s-token\""));
+                });
+            } finally {
+                WIFTokenSources.shutdownHttpClient(entraHc);
+            }
+
+            // (c) Blank/stale/missing AWS & Azure + existing k8s -> falls back to kubernetes
+            withEnvMap(Map.of(
+                    "AWS_WEB_IDENTITY_TOKEN_FILE", "",
+                    "AZURE_FEDERATED_TOKEN_FILE", dir.resolve("missing-azure").toString()), () -> {
+                WIFTokenSources.Resolved r = WIFTokenSources.resolveForTest(
+                        WIFConfig.auto().build(), "svc.example.dev", "https://svc.example.dev", JSON,
+                        null, false, k8s);
+                assertEquals(WIFProvider.KUBERNETES.wireValue(), r.provider());
+                assertTrue(payloadOf(r).contains("\"oidc_token\":\"k8s-sa-jwt\""));
+            });
+        } finally {
+            Files.deleteIfExists(k8s);
+            Files.deleteIfExists(aws);
+            Files.deleteIfExists(azure);
+            Files.deleteIfExists(dir);
+        }
+    }
+
     // ── aws_iam: signed GetCallerIdentity payload ────────────────────────────
 
     @Test
@@ -392,8 +473,12 @@ class WIFTest {
      * resolves as normal), then restores the default seam.
      */
     private static void withEnv(Runnable body, String key, String value) {
+        withEnvMap(Map.of(key, value), body);
+    }
+
+    private static void withEnvMap(Map<String, String> overrides, Runnable body) {
         java.util.function.Function<String, String> previous = WIFTokenSources.envLookup;
-        WIFTokenSources.envLookup = name -> key.equals(name) ? value : previous.apply(name);
+        WIFTokenSources.envLookup = name -> overrides.containsKey(name) ? overrides.get(name) : previous.apply(name);
         try {
             body.run();
         } finally {
