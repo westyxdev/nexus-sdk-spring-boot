@@ -238,6 +238,7 @@ class WIFTest {
                 assertTrue(payloadOf(r).contains("\"oidc_token\":\"azure-aks-jwt\""));
             });
 
+            WIFConfig missingEntraCfg = WIFConfig.auto("api://app-1").build();
             withEnvMap(Map.of(
                     "AWS_WEB_IDENTITY_TOKEN_FILE", "",
                     "AZURE_FEDERATED_TOKEN_FILE", azure.toString(),
@@ -246,7 +247,7 @@ class WIFTest {
                     "AZURE_AUTHORITY_HOST", "https://login.microsoftonline.com"), () -> {
                 NexusWIFNotConfiguredException ex = assertThrows(NexusWIFNotConfiguredException.class,
                         () -> WIFTokenSources.resolveForTest(
-                                WIFConfig.auto("api://app-1").build(),
+                                missingEntraCfg,
                                 "svc.example.dev", "https://svc.example.dev", JSON, null, false, k8s));
                 assertTrue(ex.getMessage().contains("AZURE_CLIENT_ID"), ex.getMessage());
             });

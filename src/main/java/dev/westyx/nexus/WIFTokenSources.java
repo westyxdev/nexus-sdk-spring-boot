@@ -140,7 +140,8 @@ final class WIFTokenSources {
             case AZURE -> resolveAzure(cfg, json, context, entraClient, allowLoopbackHttp);
             case DEVELOPER -> direct(WIFDeveloperSource.explicit(baseUrl, json, WIFTokenSources::getenv),
                     context);
-            case AUTO -> autoDetect(cfg, json, audience, baseUrl, context, entraClient, allowLoopbackHttp, k8sTokenPath);
+            case AUTO -> autoDetect(new AutoDetectContext(
+                    cfg, json, audience, baseUrl, context, entraClient, allowLoopbackHttp, k8sTokenPath));
         };
     }
 
@@ -223,21 +224,20 @@ final class WIFTokenSources {
      * metadata HttpClient allocation when a local token file is present), then
      * probes GCE metadata and Azure IMDS, and finally checks developer credentials.
      */
-    private static Resolved autoDetect(WIFConfig cfg, NexusJsonCodec json,
-                                       String audience, String baseUrl, ExchangeContext context,
-                                       HttpClient entraClient, boolean allowLoopbackHttp,
-                                       Path k8sTokenPath) {
+    private static Resolved autoDetect(AutoDetectContext params) {
         String awsPath = getenv(AWS_TOKEN_ENV);
         if (awsPath != null && !awsPath.isBlank() && Files.exists(Path.of(awsPath))) {
-            return exchange(ExchangePayloadSource.ofOidcToken(awsSource()), WIFProvider.AWS, context, NOOP_CLOSE);
+            return exchange(ExchangePayloadSource.ofOidcToken(awsSource()),
+                    WIFProvider.AWS, params.context(), NOOP_CLOSE);
         }
         String azurePath = getenv(AZURE_FEDERATED_TOKEN_ENV);
         if (azurePath != null && !azurePath.isBlank() && Files.exists(Path.of(azurePath))) {
-            return resolveAzureFederated(cfg.audience(), json, context, entraClient, allowLoopbackHttp);
+            return resolveAzureFederated(params.cfg().audience(), params.json(), params.context(),
+                    params.entraClient(), params.allowLoopbackHttp());
         }
-        if (Files.exists(k8sTokenPath)) {
-            return exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource(k8sTokenPath)),
-                    WIFProvider.KUBERNETES, context, NOOP_CLOSE);
+        if (Files.exists(params.k8sTokenPath())) {
+            return exchange(ExchangePayloadSource.ofOidcToken(kubernetesSource(params.k8sTokenPath())),
+                    WIFProvider.KUBERNETES, params.context(), NOOP_CLOSE);
         }
 
         HttpClient metadataClient = metadataClient();
@@ -245,13 +245,14 @@ final class WIFTokenSources {
         try {
             if (probe(metadataClient, GCP_PROBE_URL, "Metadata-Flavor", "Google")) {
                 keepClient = true;
-                return exchange(ExchangePayloadSource.ofOidcToken(gcpSource(metadataClient, audience)),
-                        WIFProvider.GCP, context, () -> shutdownHttpClient(metadataClient));
+                return exchange(ExchangePayloadSource.ofOidcToken(gcpSource(metadataClient, params.audience())),
+                        WIFProvider.GCP, params.context(), () -> shutdownHttpClient(metadataClient));
             }
             if (probe(metadataClient, AZURE_PROBE_URL, "Metadata", "true")) {
-                ExchangePayloadSource azure = azureImdsSource(metadataClient, json, audience);
+                ExchangePayloadSource azure = azureImdsSource(metadataClient, params.json(), params.audience());
                 keepClient = true;
-                return exchange(azure, WIFProvider.AZURE, context, () -> shutdownHttpClient(metadataClient));
+                return exchange(azure, WIFProvider.AZURE, params.context(),
+                        () -> shutdownHttpClient(metadataClient));
             }
         } finally {
             if (!keepClient) {
@@ -260,9 +261,9 @@ final class WIFTokenSources {
         }
 
         Optional<WIFDeveloperSource> developer =
-                WIFDeveloperSource.discover(baseUrl, json, WIFTokenSources::getenv);
+                WIFDeveloperSource.discover(params.baseUrl(), params.json(), WIFTokenSources::getenv);
         if (developer.isPresent()) {
-            return direct(developer.get(), context);
+            return direct(developer.get(), params.context());
         }
         throw new NexusWIFNotConfiguredException(
                 "WIF auto-detect found no matching provider "
@@ -272,6 +273,16 @@ final class WIFTokenSources {
                         + "Set nexus.wif.provider explicitly, run `westyx dev setup` for local "
                         + "development, or register a WIFConfig bean built with WIFConfig.custom(...).");
     }
+
+    private record AutoDetectContext(
+            WIFConfig cfg,
+            NexusJsonCodec json,
+            String audience,
+            String baseUrl,
+            ExchangeContext context,
+            HttpClient entraClient,
+            boolean allowLoopbackHttp,
+            Path k8sTokenPath) {}
 
     // ── aws_iam ──────────────────────────────────────────────────────────────
 
