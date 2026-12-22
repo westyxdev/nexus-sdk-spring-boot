@@ -1,7 +1,9 @@
 package dev.westyx.nexus.spring;
 
+import dev.westyx.nexus.ClosedNetworkSupport;
 import dev.westyx.nexus.NexusClient;
 import dev.westyx.nexus.NexusConfig;
+import dev.westyx.nexus.NexusConfigException;
 import dev.westyx.nexus.NexusLogger;
 import dev.westyx.nexus.NexusStreamObserver;
 import dev.westyx.nexus.WIFConfig;
@@ -17,6 +19,9 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingClas
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.context.properties.bind.Binder;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
+import org.springframework.boot.ssl.NoSuchSslBundleException;
+import org.springframework.boot.ssl.SslBundle;
+import org.springframework.boot.ssl.SslBundles;
 import org.springframework.context.SmartLifecycle;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Conditional;
@@ -25,6 +30,9 @@ import org.springframework.core.env.Environment;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
+import javax.net.ssl.TrustManager;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
  * Spring Boot auto-configuration for the Westyx Nexus SDK.
@@ -47,7 +55,8 @@ import java.util.concurrent.atomic.AtomicReference;
  */
 @AutoConfiguration(afterName = {
         "org.springframework.boot.jackson.autoconfigure.JacksonAutoConfiguration",
-        "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration"
+        "org.springframework.boot.autoconfigure.jackson.JacksonAutoConfiguration",
+        "org.springframework.boot.autoconfigure.ssl.SslAutoConfiguration"
 })
 @ConditionalOnClass(NexusClient.class)
 @Conditional(OnNexusEndpointCondition.class)
@@ -80,7 +89,8 @@ public class NexusAutoConfiguration {
             NexusLogger logger,
             ObjectProvider<NexusJsonCodec> jsonCodecProvider,
             ObjectProvider<NexusStreamObserver> observerProvider,
-            ObjectProvider<WIFConfig> wifConfigProvider) {
+            ObjectProvider<WIFConfig> wifConfigProvider,
+            ObjectProvider<SslBundles> sslBundlesProvider) {
 
         String baseUrl = props.getBaseUrl();
         if (baseUrl == null || baseUrl.isBlank()) {
@@ -103,6 +113,8 @@ public class NexusAutoConfiguration {
         if (props.getTtl() != null) {
             builder.ttl(props.getTtl());
         }
+        Function<String, String> envLookup = environmentBackedLookup(environment);
+        applyClosedNetworkConfig(builder, props, envLookup, logger, sslBundlesProvider);
         // Reuse the application's own JSON configuration where one is exposed,
         // so getConfigAs binds with the same modules and naming strategy as the
         // rest of the application. Falls back to classpath detection.
@@ -125,7 +137,7 @@ public class NexusAutoConfiguration {
             builder.wif(wifFromProperties(props.getWif()));
         }
 
-        NexusClient client = NexusClient.create(builder.build());
+        NexusClient client = ClosedNetworkSupport.withEnvLookup(envLookup, () -> NexusClient.create(builder.build()));
         autoConfiguredClient.set(client);
         // Under lazy initialization, SmartLifecycle.start() may have already run before this bean was created.
         if (props.isStream() && streamLifecycleStarted.get() && streamConnected.compareAndSet(false, true)) {
@@ -163,6 +175,86 @@ public class NexusAutoConfiguration {
         if (explicitBaseUrl) return false;
         String devEndpoint = environment.getProperty(NexusConfig.SERVICE_ENDPOINT_ENV);
         return devEndpoint != null && !devEndpoint.isBlank();
+    }
+
+    private static Function<String, String> environmentBackedLookup(Environment environment) {
+        Function<String, String> fallback = ClosedNetworkSupport.defaultEnvLookup();
+        return key -> environment.containsProperty(key) ? environment.getProperty(key) : fallback.apply(key);
+    }
+
+    private static void applyClosedNetworkConfig(
+            NexusConfig.Builder builder,
+            NexusProperties props,
+            Function<String, String> envLookup,
+            NexusLogger logger,
+            ObjectProvider<SslBundles> sslBundlesProvider) {
+        if (props.getProxyPort() != null) {
+            builder.proxyPort(props.getProxyPort());
+        }
+        if (props.getClosedNetwork() != null) {
+            builder.closedNetwork(props.getClosedNetwork());
+        }
+        String explicitProxyUrl = trimToNull(props.getProxyUrl());
+        if (explicitProxyUrl != null) {
+            builder.proxyUrl(explicitProxyUrl);
+        }
+        String explicitCaCertFile = trimToNull(props.getCaCertFile());
+        if (explicitCaCertFile != null) {
+            builder.caCertFile(explicitCaCertFile);
+        }
+        String explicitSslBundle = trimToNull(props.getSslBundle());
+        if (explicitSslBundle != null) {
+            String effectiveCaCertFile = explicitCaCertFile != null
+                    ? explicitCaCertFile
+                    : trimToNull(envLookup.apply(NexusConfig.CA_CERT_ENV));
+            if (effectiveCaCertFile != null) {
+                throw new NexusConfigException("sslBundle",
+                        "nexus.ssl-bundle cannot be combined with caCertFile / " + NexusConfig.CA_CERT_ENV);
+            }
+            builder.additionalTrustManager(resolveSslBundleTrustManager(explicitSslBundle, logger, sslBundlesProvider));
+        }
+    }
+
+    private static X509ExtendedTrustManager resolveSslBundleTrustManager(
+            String bundleName, NexusLogger logger, ObjectProvider<SslBundles> sslBundlesProvider) {
+        SslBundles bundles = sslBundlesProvider.getIfAvailable();
+        if (bundles == null) {
+            throw new NexusConfigException("sslBundle",
+                    "nexus.ssl-bundle '" + bundleName + "' was configured, but no SslBundles bean is available");
+        }
+        SslBundle bundle;
+        try {
+            bundle = bundles.getBundle(bundleName);
+        } catch (NoSuchSslBundleException ex) {
+            throw new NexusConfigException("sslBundle",
+                    "unknown SSL bundle '" + bundleName + "' configured in nexus.ssl-bundle");
+        }
+        if (bundle.getStores() != null && bundle.getStores().getKeyStore() != null) {
+            logger.warn("nexus: nexus.ssl-bundle '" + bundleName
+                    + "' defines a key store, which is ignored because nexus.ssl-bundle is trust-only");
+        }
+        TrustManager[] managers = bundle.getManagers().getTrustManagers();
+        if (managers != null) {
+            for (TrustManager manager : managers) {
+                if (manager instanceof X509ExtendedTrustManager extended) {
+                    if (ClosedNetworkSupport.isEmptyTrustManager(extended)) {
+                        throw new NexusConfigException("sslBundle",
+                                "SSL bundle '" + bundleName + "' exposes no trusted CA issuers");
+                    }
+                    return extended;
+                }
+            }
+        }
+        throw new NexusConfigException("sslBundle",
+                "SSL bundle '" + bundleName + "' does not expose an X509ExtendedTrustManager");
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.strip();
+        return trimmed.isEmpty() ? null : trimmed;
     }
 
     static final class NexusStreamLifecycle implements SmartLifecycle {

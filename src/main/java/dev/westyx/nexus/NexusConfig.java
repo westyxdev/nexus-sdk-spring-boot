@@ -4,6 +4,7 @@ import dev.westyx.nexus.json.NexusJsonCodec;
 
 import java.net.http.HttpClient;
 import java.time.Duration;
+import javax.net.ssl.X509ExtendedTrustManager;
 
 /**
  * Configuration for a {@link NexusClient}. Built with the {@link Builder}
@@ -29,6 +30,16 @@ public final class NexusConfig {
 
     /** The environment variable an unset {@link #baseUrl()} falls back to; {@code westyx dev run} sets it. */
     public static final String SERVICE_ENDPOINT_ENV = "WESTYX_SERVICE_ENDPOINT";
+    /** Environment variable enabling closed-network loopback HTTP CONNECT proxy mode. */
+    public static final String CLOSED_NETWORK_ENV = "WESTYX_CLOSED_NETWORK";
+    /** Environment variable overriding the default loopback proxy port ({@value #DEFAULT_PROXY_PORT}). */
+    public static final String PROXY_PORT_ENV = "WESTYX_PROXY_PORT";
+    /** Environment variable specifying an explicit {@code http://} CONNECT proxy URL. */
+    public static final String PROXY_URL_ENV = "WESTYX_PROXY_URL";
+    /** Environment variable pointing to a PEM custom Root CA bundle augmenting JVM defaults. */
+    public static final String CA_CERT_ENV = "WESTYX_CA_CERT";
+    /** Default loopback port used by {@code wxnet-sidecar} in closed-network mode. */
+    public static final int DEFAULT_PROXY_PORT = 24790;
 
     private final String baseUrl;
     private final String apiKey;
@@ -42,6 +53,11 @@ public final class NexusConfig {
     private final int[] sseReconnectCooldown;
     private final Duration streamIdleTimeout;
     private final boolean logSyncErrors;
+    private final Boolean closedNetwork;
+    private final Integer proxyPort;
+    private final String proxyUrl;
+    private final String caCertFile;
+    private final X509ExtendedTrustManager additionalTrustManager;
 
     private NexusConfig(Builder b) {
         this.baseUrl = b.baseUrl;
@@ -64,6 +80,11 @@ public final class NexusConfig {
         this.sseReconnectCooldown = b.sseReconnectCooldown;
         this.streamIdleTimeout = b.streamIdleTimeout;
         this.logSyncErrors = b.logSyncErrors;
+        this.closedNetwork = b.closedNetwork;
+        this.proxyPort = b.proxyPort;
+        this.proxyUrl = b.proxyUrl;
+        this.caCertFile = b.caCertFile;
+        this.additionalTrustManager = b.additionalTrustManager;
     }
 
     /**
@@ -162,6 +183,55 @@ public final class NexusConfig {
      */
     public boolean logSyncErrors() { return logSyncErrors; }
 
+    /**
+     * Nullable flag controlling closed-network loopback HTTP CONNECT proxy mode.
+     * {@code null} falls back to {@link #CLOSED_NETWORK_ENV} (default {@code false}).
+     * Explicit {@code false} disables the Nexus proxy even when environment variables are set.
+     */
+    public Boolean closedNetwork() { return closedNetwork; }
+
+    /**
+     * Nullable loopback proxy port in {@code 1..65535}. {@code null} falls back to
+     * {@link #PROXY_PORT_ENV}, then {@value #DEFAULT_PROXY_PORT}. Validated even when proxy mode is disabled.
+     */
+    public Integer proxyPort() { return proxyPort; }
+
+    /**
+     * Optional explicit {@code http://} CONNECT proxy URL (no userinfo, query, fragment, or path).
+     * {@code null} falls back to {@link #PROXY_URL_ENV}. Setting it implicitly enables proxy mode.
+     */
+    public String proxyUrl() { return proxyUrl; }
+
+    /**
+     * Optional PEM file path containing custom Root CA certificate(s) augmenting JVM default roots.
+     * {@code null} falls back to {@link #CA_CERT_ENV}. Cannot be combined with {@link #additionalTrustManager()}.
+     */
+    public String caCertFile() { return caCertFile; }
+
+    /**
+     * Optional additional {@link X509ExtendedTrustManager} augmenting JVM default roots
+     * (used by Spring Boot auto-configuration to bridge {@code nexus.ssl-bundle}).
+     * Cannot be combined with {@link #caCertFile()} / {@link #CA_CERT_ENV}.
+     */
+    public X509ExtendedTrustManager additionalTrustManager() { return additionalTrustManager; }
+
+    @Override
+    public String toString() {
+        return "NexusConfig{"
+                + "baseUrl='" + ClosedNetworkSupport.redactUserInfo(baseUrl) + '\''
+                + ", apiKey='" + (apiKey.isEmpty() ? "" : "***") + '\''
+                + ", ttl=" + ttl
+                + ", wif=" + (wif != null && wif.enabled())
+                + ", streamIdleTimeout=" + streamIdleTimeout
+                + ", logSyncErrors=" + logSyncErrors
+                + ", closedNetwork=" + closedNetwork
+                + ", proxyPort=" + proxyPort
+                + ", proxyUrl='" + (proxyUrl == null ? "null" : ClosedNetworkSupport.redactUserInfo(proxyUrl)) + '\''
+                + ", caCertFile='" + caCertFile + '\''
+                + ", additionalTrustManager=" + (additionalTrustManager != null)
+                + '}';
+    }
+
     public static Builder builder() {
         return new Builder();
     }
@@ -194,6 +264,11 @@ public final class NexusConfig {
         private int[] sseReconnectCooldown;
         private Duration streamIdleTimeout;
         private boolean logSyncErrors = true;
+        private Boolean closedNetwork;
+        private Integer proxyPort;
+        private String proxyUrl;
+        private String caCertFile;
+        private X509ExtendedTrustManager additionalTrustManager;
 
         public Builder baseUrl(String baseUrl) { this.baseUrl = baseUrl; return this; }
         public Builder apiKey(String apiKey) { this.apiKey = apiKey; return this; }
@@ -211,6 +286,14 @@ public final class NexusConfig {
 
         public Builder streamIdleTimeout(Duration streamIdleTimeout) { this.streamIdleTimeout = streamIdleTimeout; return this; }
         public Builder logSyncErrors(boolean logSyncErrors) { this.logSyncErrors = logSyncErrors; return this; }
+        public Builder closedNetwork(Boolean closedNetwork) { this.closedNetwork = closedNetwork; return this; }
+        public Builder proxyPort(Integer proxyPort) { this.proxyPort = proxyPort; return this; }
+        public Builder proxyUrl(String proxyUrl) { this.proxyUrl = proxyUrl; return this; }
+        public Builder caCertFile(String caCertFile) { this.caCertFile = caCertFile; return this; }
+        public Builder additionalTrustManager(X509ExtendedTrustManager additionalTrustManager) {
+            this.additionalTrustManager = additionalTrustManager;
+            return this;
+        }
 
         public NexusConfig build() {
             return new NexusConfig(this);

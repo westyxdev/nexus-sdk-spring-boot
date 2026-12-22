@@ -8,6 +8,8 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.io.Reader;
+import java.net.InetSocketAddress;
+import java.net.ProxySelector;
 import java.net.URI;
 import java.net.URISyntaxException;
 import java.net.http.HttpClient;
@@ -257,7 +259,7 @@ public final class NexusClient implements AutoCloseable {
         NexusLogger logger = containedLogger(config.logger() != null ? config.logger() : NexusLogger.NOOP);
         NexusStreamObserver observer = config.observer() != null ? config.observer() : NexusStreamObserver.NOOP;
         NexusJsonCodec json = config.jsonCodec() != null ? config.jsonCodec() : NexusJson.autoDetect();
-        HttpClients clients = resolveHttpClients(config);
+        HttpClients clients = resolveHttpClients(config, baseUri);
 
         String serverId = hostHeaderAuthority(baseUri);
         WIFTokenSources.Resolved resolvedWif = resolveWifOrCloseClients(config, serverId, trimmed, json, clients);
@@ -493,7 +495,9 @@ public final class NexusClient implements AutoCloseable {
     /** The sync/stream HTTP client pair and independent ownership flags. */
     private record HttpClients(HttpClient sync, HttpClient stream, boolean ownsSync, boolean ownsStream) {}
 
-    private static HttpClients resolveHttpClients(NexusConfig config) {
+    private static HttpClients resolveHttpClients(NexusConfig config, URI baseUri) {
+        ClosedNetworkSupport.Resolved closedNet = ClosedNetworkSupport.resolve(
+                config, baseUri, ClosedNetworkSupport.activeEnvLookup(WIFTokenSources.envLookup));
         HttpClient customSync = config.httpClient();
         HttpClient customStream = config.streamHttpClient();
         if (customSync != null) {
@@ -504,13 +508,23 @@ public final class NexusClient implements AutoCloseable {
         }
         boolean ownsSync = customSync == null;
         boolean ownsStream = customStream == null;
-        HttpClient sync = ownsSync
-                ? HttpClient.newBuilder().connectTimeout(HTTP_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build()
-                : customSync;
-        HttpClient stream = ownsStream
-                ? HttpClient.newBuilder().connectTimeout(HTTP_TIMEOUT).followRedirects(HttpClient.Redirect.NEVER).build()
-                : customStream;
+        HttpClient sync = ownsSync ? buildHttpClient(closedNet) : customSync;
+        HttpClient stream = ownsStream ? buildHttpClient(closedNet) : customStream;
         return new HttpClients(sync, stream, ownsSync, ownsStream);
+    }
+
+    private static HttpClient buildHttpClient(ClosedNetworkSupport.Resolved closedNet) {
+        HttpClient.Builder builder = HttpClient.newBuilder()
+                .connectTimeout(HTTP_TIMEOUT)
+                .followRedirects(HttpClient.Redirect.NEVER);
+        if (closedNet.proxy() != null) {
+            builder.proxy(ProxySelector.of(
+                    InetSocketAddress.createUnresolved(closedNet.proxy().host(), closedNet.proxy().port())));
+        }
+        if (closedNet.sslContext() != null) {
+            builder.sslContext(closedNet.sslContext());
+        }
+        return builder.build();
     }
 
     private static void validateCustomHttpClient(String option, HttpClient client) {

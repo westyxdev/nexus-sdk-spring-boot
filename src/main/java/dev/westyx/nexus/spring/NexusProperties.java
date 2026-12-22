@@ -18,6 +18,13 @@ import java.time.Duration;
  * nexus.sse-reconnect-cooldown=5,10,20,40,60   # optional, minutes after a stream fallback
  * nexus.log-sync-errors=true      # optional: warn about resources the server did not deliver
  *
+ * # Closed-network HTTP/1.1 CONNECT proxy & custom Root CA (optional):
+ * nexus.closed-network=true       # optional: WESTYX_CLOSED_NETWORK when unset
+ * nexus.proxy-port=24790          # optional: WESTYX_PROXY_PORT, default 24790
+ * nexus.proxy-url=http://wxnet-sidecar:24790  # optional: WESTYX_PROXY_URL
+ * nexus.ca-cert-file=/etc/wxnet/nexus-ca.pem  # optional: WESTYX_CA_CERT
+ * nexus.ssl-bundle=nexus-ca       # optional: Spring Boot SSL bundle name (cannot combine with ca-cert-file)
+ *
  * # Workload Identity Federation (optional; replaces api-key when enabled):
  * nexus.wif.enabled=true
  * nexus.wif.provider=auto      # kubernetes | aws | aws_iam | gcp | azure | developer | auto
@@ -49,6 +56,21 @@ public class NexusProperties {
     /** Log each resource the server reports it did not deliver as a warning, once. Defaults to true. */
     private boolean logSyncErrors = true;
 
+    /** Nullable flag enabling closed-network loopback HTTP CONNECT proxy mode. Unset, {@code WESTYX_CLOSED_NETWORK} is read. */
+    private Boolean closedNetwork;
+
+    /** Nullable loopback proxy port in {@code 1..65535}. Unset, {@code WESTYX_PROXY_PORT} (default 24790) is used. */
+    private Integer proxyPort;
+
+    /** Optional explicit {@code http://} CONNECT proxy URL (no userinfo, query, fragment, or path). Unset, {@code WESTYX_PROXY_URL} is read. */
+    private String proxyUrl;
+
+    /** Optional PEM file path containing custom Root CA certificate(s) augmenting JVM defaults. Unset, {@code WESTYX_CA_CERT} is read. */
+    private String caCertFile;
+
+    /** Optional trust-only Spring Boot SSL bundle name augmenting JVM default roots (key stores are ignored with a warning). Cannot be combined with {@code ca-cert-file} / {@code WESTYX_CA_CERT}. */
+    private String sslBundle;
+
     /** Workload Identity Federation settings. */
     private final Wif wif = new Wif();
 
@@ -74,6 +96,21 @@ public class NexusProperties {
 
     public boolean isLogSyncErrors() { return logSyncErrors; }
     public void setLogSyncErrors(boolean logSyncErrors) { this.logSyncErrors = logSyncErrors; }
+
+    public Boolean getClosedNetwork() { return closedNetwork; }
+    public void setClosedNetwork(Boolean closedNetwork) { this.closedNetwork = closedNetwork; }
+
+    public Integer getProxyPort() { return proxyPort; }
+    public void setProxyPort(Integer proxyPort) { this.proxyPort = proxyPort; }
+
+    public String getProxyUrl() { return proxyUrl; }
+    public void setProxyUrl(String proxyUrl) { this.proxyUrl = proxyUrl; }
+
+    public String getCaCertFile() { return caCertFile; }
+    public void setCaCertFile(String caCertFile) { this.caCertFile = caCertFile; }
+
+    public String getSslBundle() { return sslBundle; }
+    public void setSslBundle(String sslBundle) { this.sslBundle = sslBundle; }
 
     public Wif getWif() { return wif; }
 
