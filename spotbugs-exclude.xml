@@ -138,4 +138,22 @@
         <Bug pattern="CRLF_INJECTION_LOGS"/>
     </Match>
 
+    <!--
+        ClosedNetworkSupport lower-cases with Locale.ROOT everywhere, which is
+        Turkish-I safe and fails closed on any unexpected value.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.ClosedNetworkSupport"/>
+        <Bug pattern="IMPROPER_UNICODE"/>
+    </Match>
+
+    <!--
+        CompositeX509ExtendedTrustManager stores the merged issuer array built
+        internally and returns acceptedIssuers.clone() on every call.
+    -->
+    <Match>
+        <Class name="dev.westyx.nexus.ClosedNetworkSupport$CompositeX509ExtendedTrustManager"/>
+        <Bug pattern="EI_EXPOSE_REP"/>
+    </Match>
+
 </FindBugsFilter>

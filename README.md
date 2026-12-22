@@ -59,6 +59,26 @@ public class CheckoutService {
 The bean performs the first sync at startup and starts the live stream; it is closed with the
 application context, which also removes the file-type secrets on disk.
 
+## Closed-network proxy and custom Root CA
+
+For self-hosted deployments behind `wxnet-sidecar` or an internal Root CA, configure the Nexus
+API/SSE client via `application.properties` / `application.yml`, `NexusConfig.Builder`, or
+environment variables (`nexus.*` takes precedence per field):
+
+| Property | Env var | Default | Notes |
+|---|---|---|---|
+| `nexus.closed-network` | `WESTYX_CLOSED_NETWORK` | `false` | Nullable boolean; routes Nexus HTTPS traffic via `http://127.0.0.1:<port>` |
+| `nexus.proxy-port` | `WESTYX_PROXY_PORT` | `24790` | Validated in `1..65535` even when proxy mode is disabled |
+| `nexus.proxy-url` | `WESTYX_PROXY_URL` | unset | `http://` only, no userinfo/query/fragment/path; implicitly enables proxy mode |
+| `nexus.ca-cert-file` | `WESTYX_CA_CERT` | unset | PEM bundle augmenting default JVM roots (usable with or without proxy) |
+| `nexus.ssl-bundle` | - | unset | Trust-only Spring Boot SSL bundle name augmenting default JVM roots (cannot combine with `ca-cert-file` / `WESTYX_CA_CERT`; any key store on the bundle is ignored with a warning) |
+
+Proxy mode requires an `https://` endpoint and rejects userinfo credentials (redacting them in
+errors and `toString()`). Proxy and custom Root CA settings apply exclusively to Nexus API/SSE
+clients and never to WIF cloud metadata or Entra token fetchers. Supplying a pre-built
+`httpClient` or `streamHttpClient` alongside an active resolved proxy, `caCertFile`, or
+`sslBundle` fails closed at startup.
+
 ## Building from source
 
 ```sh

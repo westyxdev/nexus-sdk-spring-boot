@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- **Closed-network HTTP/1.1 `CONNECT` proxy and custom Root CA support (`wxnet`):** added nullable `closedNetwork` (`WESTYX_CLOSED_NETWORK`), `proxyPort` (`WESTYX_PROXY_PORT`, default `24790`), `proxyUrl` (`WESTYX_PROXY_URL`), and `caCertFile` (`WESTYX_CA_CERT`) on `NexusConfig` and `NexusProperties`, plus optional `nexus.ssl-bundle` bridged through Spring Boot `SslBundles` (augmenting default JVM roots via a composite `X509ExtendedTrustManager` preserving full HTTPS hostname verification). Uses lazy DNS resolution (`InetSocketAddress.createUnresolved`), requires `https://` endpoints in proxy mode, rejects and redacts proxy URL userinfo, enforces ADR 0010 per-field precedence, fails closed when combining `ssl-bundle` with `caCertFile`/`WESTYX_CA_CERT`, and keeps WIF cloud metadata and Entra token clients isolated.
+
+### Changed
+
+- **Upgrade note (custom `HttpClient` injection):** `westyx dev run` injects `WESTYX_CLOSED_NETWORK=true`. Applications that supply a pre-built `httpClient` or `streamHttpClient` alongside an active resolved proxy, `caCertFile`, or `sslBundle` now fail closed at startup with `NexusConfigException`.
+
 ## [0.20.1] - 2026-12-06
 
 ### Fixed
