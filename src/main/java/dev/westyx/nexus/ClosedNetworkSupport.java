@@ -21,8 +21,8 @@ import java.util.Base64;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
-import java.util.function.Function;
 import java.util.function.Supplier;
+import java.util.function.UnaryOperator;
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLEngine;
 import javax.net.ssl.TrustManager;
@@ -47,7 +47,7 @@ public final class ClosedNetworkSupport {
     private static final String OPTION_CA_CERT = "caCertFile";
     private static final String OPTION_SSL_BUNDLE = "sslBundle";
 
-    private static final ThreadLocal<Function<String, String>> SCOPED_ENV_LOOKUP = new ThreadLocal<>();
+    private static final ThreadLocal<UnaryOperator<String>> SCOPED_ENV_LOOKUP = new ThreadLocal<>();
 
     private ClosedNetworkSupport() { }
 
@@ -60,8 +60,8 @@ public final class ClosedNetworkSupport {
      * auto-configuration can pass its {@code Environment} (including blank overrides
      * and source attribution) without adding public parameters to {@link NexusClient#create}.
      */
-    public static <T> T withEnvLookup(Function<String, String> envLookup, Supplier<T> action) {
-        Function<String, String> previous = SCOPED_ENV_LOOKUP.get();
+    public static <T> T withEnvLookup(UnaryOperator<String> envLookup, Supplier<T> action) {
+        UnaryOperator<String> previous = SCOPED_ENV_LOOKUP.get();
         SCOPED_ENV_LOOKUP.set(envLookup);
         try {
             return action.get();
@@ -75,18 +75,18 @@ public final class ClosedNetworkSupport {
     }
 
     /** Returns the thread-scoped lookup when present, otherwise {@link WIFTokenSources#envLookup}. */
-    public static Function<String, String> defaultEnvLookup() {
-        Function<String, String> scoped = SCOPED_ENV_LOOKUP.get();
-        return scoped != null ? scoped : WIFTokenSources.envLookup;
+    public static UnaryOperator<String> defaultEnvLookup() {
+        UnaryOperator<String> scoped = SCOPED_ENV_LOOKUP.get();
+        return scoped != null ? scoped : WIFTokenSources.envLookup::apply;
     }
 
     /** Returns the thread-scoped lookup when present, otherwise {@code fallback}. */
-    public static Function<String, String> activeEnvLookup(Function<String, String> fallback) {
-        Function<String, String> scoped = SCOPED_ENV_LOOKUP.get();
+    public static UnaryOperator<String> activeEnvLookup(UnaryOperator<String> fallback) {
+        UnaryOperator<String> scoped = SCOPED_ENV_LOOKUP.get();
         return scoped != null ? scoped : fallback;
     }
 
-    static Resolved resolve(NexusConfig config, URI baseUri, Function<String, String> envLookup) {
+    static Resolved resolve(NexusConfig config, URI baseUri, UnaryOperator<String> envLookup) {
         int effectivePort = resolveProxyPort(config.proxyPort(), envLookup);
         ProxyTarget proxy = resolveProxy(config, effectivePort, envLookup);
 
@@ -184,7 +184,7 @@ public final class ClosedNetworkSupport {
         return "***@" + rawUrl.substring(at + 1);
     }
 
-    private static int resolveProxyPort(Integer explicitPort, Function<String, String> envLookup) {
+    private static int resolveProxyPort(Integer explicitPort, UnaryOperator<String> envLookup) {
         if (explicitPort != null) {
             return validatePort(explicitPort, OPTION_PROXY_PORT);
         }
@@ -201,7 +201,7 @@ public final class ClosedNetworkSupport {
     }
 
     private static ProxyTarget resolveProxy(NexusConfig config, int effectivePort,
-                                            Function<String, String> envLookup) {
+                                            UnaryOperator<String> envLookup) {
         String explicitProxyUrl = trimToNull(config.proxyUrl());
         Boolean explicitClosedNetwork = config.closedNetwork();
 
@@ -244,6 +244,16 @@ public final class ClosedNetworkSupport {
         } catch (URISyntaxException ex) {
             throw new NexusConfigException(OPTION_PROXY_URL, "invalid " + source + ": " + safeUrl);
         }
+        validateProxyUriParts(uri, trimmed, source, safeUrl);
+        int port = resolveProxyUriPort(uri, source, safeUrl);
+
+        String uriHost = uri.getHost();
+        String socketHost = stripIpv6Brackets(uriHost);
+        String normalizedUrl = "http://" + uriHost + ":" + port;
+        return new ProxyTarget(socketHost, port, normalizedUrl);
+    }
+
+    private static void validateProxyUriParts(URI uri, String trimmed, String source, String safeUrl) {
         String scheme = uri.getScheme();
         if (scheme == null || !"http".equals(scheme.toLowerCase(Locale.ROOT))) {
             throw new NexusConfigException(OPTION_PROXY_URL,
@@ -272,6 +282,9 @@ public final class ClosedNetworkSupport {
             throw new NexusConfigException(OPTION_PROXY_URL,
                     "invalid " + source + ": paths are not permitted (" + safeUrl + ")");
         }
+    }
+
+    private static int resolveProxyUriPort(URI uri, String source, String safeUrl) {
         String rawAuthority = uri.getRawAuthority();
         int port = uri.getPort();
         if (port == -1) {
@@ -279,16 +292,13 @@ public final class ClosedNetworkSupport {
                 throw new NexusConfigException(OPTION_PROXY_URL,
                         "invalid " + source + ": empty port (" + safeUrl + ")");
             }
-            port = 80;
-        } else if (port < 1 || port > 65535) {
+            return 80;
+        }
+        if (port < 1 || port > 65535) {
             throw new NexusConfigException(OPTION_PROXY_URL,
                     "invalid " + source + ": port " + port + " must be in 1..65535 (" + safeUrl + ")");
         }
-
-        String uriHost = uri.getHost();
-        String socketHost = stripIpv6Brackets(uriHost);
-        String normalizedUrl = "http://" + uriHost + ":" + port;
-        return new ProxyTarget(socketHost, port, normalizedUrl);
+        return port;
     }
 
     private static String stripIpv6Brackets(String host) {
@@ -416,34 +426,7 @@ public final class ClosedNetworkSupport {
                         "malformed PEM in " + source + " (" + caCertFile + "): missing END CERTIFICATE marker");
             }
             String base64Body = pem.substring(bodyStart, end);
-            if (base64Body.contains(PEM_BEGIN)) {
-                throw new NexusConfigException(OPTION_CA_CERT,
-                        "malformed PEM in " + source + " (" + caCertFile
-                                + "): nested BEGIN CERTIFICATE marker before END CERTIFICATE");
-            }
-            byte[] der;
-            try {
-                der = decoder.decode(stripAsciiWhitespace(base64Body));
-            } catch (IllegalArgumentException ex) {
-                throw new NexusConfigException(OPTION_CA_CERT,
-                        "malformed PEM certificate encoding in " + source + " (" + caCertFile + ")");
-            }
-            try (ByteArrayInputStream derStream = new ByteArrayInputStream(der)) {
-                Certificate parsed = factory.generateCertificate(derStream);
-                if (!(parsed instanceof X509Certificate x509)) {
-                    throw new NexusConfigException(OPTION_CA_CERT,
-                            "non-X.509 certificate in " + source + " (" + caCertFile + ")");
-                }
-                if (derStream.available() != 0) {
-                    throw new NexusConfigException(OPTION_CA_CERT,
-                            "malformed PEM certificate in " + source + " (" + caCertFile
-                                    + "): unexpected trailing bytes after certificate");
-                }
-                certs.add(x509);
-            } catch (CertificateException | IOException ex) {
-                throw new NexusConfigException(OPTION_CA_CERT,
-                        "invalid X.509 certificate in " + source + " (" + caCertFile + "): " + ex.getMessage());
-            }
+            certs.add(decodePemCertificate(factory, decoder, base64Body, caCertFile, source));
             offset = end + PEM_END.length();
         }
         if (certs.isEmpty()) {
@@ -451,6 +434,39 @@ public final class ClosedNetworkSupport {
                     "no valid PEM X.509 certificates found in " + source + " (" + caCertFile + ")");
         }
         return certs;
+    }
+
+    private static X509Certificate decodePemCertificate(
+            CertificateFactory factory, Base64.Decoder decoder,
+            String base64Body, String caCertFile, String source) {
+        if (base64Body.contains(PEM_BEGIN)) {
+            throw new NexusConfigException(OPTION_CA_CERT,
+                    "malformed PEM in " + source + " (" + caCertFile
+                            + "): nested BEGIN CERTIFICATE marker before END CERTIFICATE");
+        }
+        byte[] der;
+        try {
+            der = decoder.decode(stripAsciiWhitespace(base64Body));
+        } catch (IllegalArgumentException ex) {
+            throw new NexusConfigException(OPTION_CA_CERT,
+                    "malformed PEM certificate encoding in " + source + " (" + caCertFile + ")");
+        }
+        try (ByteArrayInputStream derStream = new ByteArrayInputStream(der)) {
+            Certificate parsed = factory.generateCertificate(derStream);
+            if (!(parsed instanceof X509Certificate x509)) {
+                throw new NexusConfigException(OPTION_CA_CERT,
+                        "non-X.509 certificate in " + source + " (" + caCertFile + ")");
+            }
+            if (derStream.available() != 0) {
+                throw new NexusConfigException(OPTION_CA_CERT,
+                        "malformed PEM certificate in " + source + " (" + caCertFile
+                                + "): unexpected trailing bytes after certificate");
+            }
+            return x509;
+        } catch (CertificateException | IOException ex) {
+            throw new NexusConfigException(OPTION_CA_CERT,
+                    "invalid X.509 certificate in " + source + " (" + caCertFile + "): " + ex.getMessage());
+        }
     }
 
     private static String stripAsciiWhitespace(String input) {

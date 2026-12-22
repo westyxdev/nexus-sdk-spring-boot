@@ -497,7 +497,7 @@ public final class NexusClient implements AutoCloseable {
 
     private static HttpClients resolveHttpClients(NexusConfig config, URI baseUri) {
         ClosedNetworkSupport.Resolved closedNet = ClosedNetworkSupport.resolve(
-                config, baseUri, ClosedNetworkSupport.activeEnvLookup(WIFTokenSources.envLookup));
+                config, baseUri, ClosedNetworkSupport.activeEnvLookup(WIFTokenSources.envLookup::apply));
         HttpClient customSync = config.httpClient();
         HttpClient customStream = config.streamHttpClient();
         if (customSync != null) {

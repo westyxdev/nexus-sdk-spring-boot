@@ -236,7 +236,7 @@ class ClosedNetworkTest {
     }
 
     @Test
-    void adr0010PerFieldPrecedence() throws Exception {
+    void adr0010PerFieldPrecedence() {
         URI httpsBase = URI.create("https://example.invalid");
 
         // Conflict: explicit proxyUrl + explicit closedNetwork=false

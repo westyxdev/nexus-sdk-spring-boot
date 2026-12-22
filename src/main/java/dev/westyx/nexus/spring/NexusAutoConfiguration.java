@@ -30,7 +30,7 @@ import org.springframework.core.env.Environment;
 
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
-import java.util.function.Function;
+import java.util.function.UnaryOperator;
 import javax.net.ssl.TrustManager;
 import javax.net.ssl.X509ExtendedTrustManager;
 
@@ -113,7 +113,7 @@ public class NexusAutoConfiguration {
         if (props.getTtl() != null) {
             builder.ttl(props.getTtl());
         }
-        Function<String, String> envLookup = environmentBackedLookup(environment);
+        UnaryOperator<String> envLookup = environmentBackedLookup(environment);
         applyClosedNetworkConfig(builder, props, envLookup, logger, sslBundlesProvider);
         // Reuse the application's own JSON configuration where one is exposed,
         // so getConfigAs binds with the same modules and naming strategy as the
@@ -177,15 +177,15 @@ public class NexusAutoConfiguration {
         return devEndpoint != null && !devEndpoint.isBlank();
     }
 
-    private static Function<String, String> environmentBackedLookup(Environment environment) {
-        Function<String, String> fallback = ClosedNetworkSupport.defaultEnvLookup();
+    private static UnaryOperator<String> environmentBackedLookup(Environment environment) {
+        UnaryOperator<String> fallback = ClosedNetworkSupport.defaultEnvLookup();
         return key -> environment.containsProperty(key) ? environment.getProperty(key) : fallback.apply(key);
     }
 
     private static void applyClosedNetworkConfig(
             NexusConfig.Builder builder,
             NexusProperties props,
-            Function<String, String> envLookup,
+            UnaryOperator<String> envLookup,
             NexusLogger logger,
             ObjectProvider<SslBundles> sslBundlesProvider) {
         if (props.getProxyPort() != null) {
